@@ -16,13 +16,13 @@ browser internals.
 | Tool | Backend notes |
 |---|---|
 | `tools_profiles` | Reports `core` only, plus the pinned upstream revision |
-| `open` | Navigates the session's bound tab (`about:blank` if URL omitted). Launch flags (`headed`, `webgpu`, `webmcp`) error |
+| `open` | Navigates the currently selected tab (`about:blank` if URL omitted). Launch flags (`headed`, `webgpu`, `webmcp`) error |
 | `read` | Live tab HTML (Readability). `url` navigates that tab if different, then waits for load. `llms` still HTTP-fetches ancestor llms.txt |
 | `snapshot` | DOM accessibility approximation with `@eN` refs (not Chromium `Accessibility.getFullAXTree`) |
 | `click` / `fill` / `type` / `press` / `check` / `uncheck` / `select` / `scroll` | Synthetic DOM events; `@ref` / bare `eN` or first CSS match |
 | `wait_ms` | Server-side timer |
 | `wait_for_selector` / `wait_for_text` / `wait_for_load` | In-page polling. `networkidle` errors |
-| `screenshot` | `tabs.captureTab` (background tabs, optional rect). Overlay numbers for `annotate`. Files are written on the **MCP server host** |
+| `screenshot` | `tabs.captureTab` (active tab only, optional rect). Overlay numbers for `annotate`. Files are written on the **MCP server host** |
 | `get_text` / `get_url` / `get_title` / `eval` | Page / tab APIs. `eval` uses the page realm via `wrappedJSObject` |
 | `back` / `forward` / `reload` | `browser.tabs` + `webNavigation` completion |
 | `tab_new` / `tab_list` / `tab_switch` / `tab_close` | Public ids `tN`, optional labels, `firefox:<id>` |
@@ -33,7 +33,7 @@ browser internals.
 | `hover` / `scroll_into_view` | Synthetic pointer events; real CSS `:hover` may not apply |
 | `get_value` / `get_attr` / `is_visible` / `is_enabled` / `is_checked` | |
 | `dialog_*` | Hooks `alert`/`confirm`/`prompt` in the page realm. Already-open native dialogs cannot be seen |
-| `window_new` | Extra Firefox window; session binds its tab |
+| `window_new` | Extra Firefox window; visibly focuses its tab |
 | `tap` / `swipe` | Synthetic touch/pointer + scroll. Not iOS WebDriver |
 | `console` | Page `console.*` hook (not CDP `Runtime.consoleAPICalled`). Misses messages before the hook is installed |
 | `zen_browser_locate` / `zen_browser_reveal` / `zen_browser_click_at` / `zen_browser_set_range` | Additive. Locate never clicks. Reveal is synthetic hover. click_at uses relative x/y. set_range is native `<input type=range>` only. |
@@ -45,8 +45,9 @@ Common schema fields that **cannot** be honored on an attached Firefox
 
 `session` / `namespace` are honored as named Firefox containers (optional
 permission). They are **not** agent-browser daemon sockets or restore-state
-directories. The default session binds one of the user's existing tabs and
-does not claim ownership of it.
+directories. The default session follows the currently selected personal tab and does not claim
+ownership. Manual switches produce a warning and fresh context; background actions
+require an explicit visible tab switch. See README for partial-input handling.
 
 ## Remaining work for full 156-tool parity
 

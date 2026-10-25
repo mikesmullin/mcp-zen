@@ -14,6 +14,14 @@ export class MessageHandler {
     }
   }
 
+  async assertActive(tabId) {
+    const tab = await this.browser.tabs.get(tabId);
+    const win = await this.browser.windows.getLastFocused({windowTypes:["normal"]});
+    if (!tab.active || tab.windowId !== win.id || win.state === "minimized") {
+      throw Object.assign(new Error("Target tab is not active in the current browser window; switch tabs explicitly first."), {code:"ACTIVE_TAB_CHANGED"});
+    }
+  }
+
   async permission() {
     if (!await this.browser.permissions.contains({ origins: ["<all_urls>"] })) {
       throw Object.assign(new Error(
@@ -27,6 +35,7 @@ export class MessageHandler {
 
   async page(cmd, args, context) {
     await this.permission();
+    await this.assertActive(args.tabId);
     if (!Number.isInteger(args.tabId)) throw new Error("An explicit tabId is required");
     const frameId = Number.isInteger(args.frameId) ? args.frameId : 0;
     await this.browser.tabs.executeScript(args.tabId, { file: "dist/page-runtime.js", frameId });
@@ -38,6 +47,7 @@ export class MessageHandler {
       }
     })()`;
     if (this.cancelled.has(context.requestId)) throw Object.assign(new Error('Tool cancelled before dispatch'), { code: 'CANCELLED' });
+    await this.assertActive(args.tabId);
     const [result] = await this.browser.tabs.executeScript(args.tabId, { code, frameId });
     if (!result?.ok) throw Object.assign(new Error(result?.error?.message || "Page returned no result"), { code: result?.error?.code || "PAGE_ERROR" });
     return result.data;
@@ -114,8 +124,8 @@ export class MessageHandler {
       let prepared;
       try {
         prepared = await this.page("screenshot_prepare", args, context);
-        // Firefox captureTab can capture background tabs and document-coordinate rects.
-        // Unlike captureVisibleTab, it doesn't switch the user's foreground tab.
+        // captureTab supports full-page rects, but background captures are forbidden.
+        await this.assertActive(args.tabId);
         if (!this.browser.tabs.captureTab) throw Object.assign(new Error("This Firefox version does not support tabs.captureTab"), { code: "UNSUPPORTED_CAPABILITY" });
         const options = { format: args.format || "png" };
         if (args.quality !== undefined) options.quality = args.quality;
@@ -134,6 +144,7 @@ export class MessageHandler {
 
   async console(args, context) {
     await this.permission();
+    await this.assertActive(args.tabId);
     if (!Number.isInteger(args.tabId)) throw new Error("An explicit tabId is required");
     await this.browser.tabs.executeScript(args.tabId, { file: "dist/page-runtime.js", allFrames: true });
     const code = `(async () => {
@@ -143,6 +154,7 @@ export class MessageHandler {
         return { ok: false, error: { code: error.code || "PAGE_ERROR", message: String(error.message || error) } };
       }
     })()`;
+    await this.assertActive(args.tabId);
     const results = await this.browser.tabs.executeScript(args.tabId, { code, allFrames: true });
     if (args.clear) return { cleared: true };
     const messages = [];
@@ -177,10 +189,12 @@ export class MessageHandler {
     if (!Number.isFinite(deadline) || Date.now() >= deadline) throw new Error("Tool deadline exceeded");
     const context = { sessionId: args.sessionId, documentId: args.documentId, deadline, requestId: req.correlationId };
     const tabs = this.browser.tabs;
+    if (Number.isInteger(args.tabId) && cmd !== "tab_switch") await this.assertActive(args.tabId);
     switch (cmd) {
       case "tab_list": {
         const result = await tabs.query(args.cookieStoreId ? { cookieStoreId: args.cookieStoreId } : {});
-        return result.map(({ id, url, title, active, windowId, cookieStoreId }) => ({ id, url, title, active, windowId, cookieStoreId }));
+        const win = await this.browser.windows.getLastFocused({windowTypes:["normal"]});
+        return result.map(({ id, url, title, active, windowId, cookieStoreId }) => ({ id, url, title, active, windowId, cookieStoreId, windowLastFocused: windowId === win.id && win.state !== "minimized" }));
       }
       case "tab_new": {
         const options = { url: args.url || "about:blank", active: false };
@@ -190,6 +204,8 @@ export class MessageHandler {
       }
       case "tab_switch": {
         const tab = await tabs.update(args.tabId, { active: true });
+        const win = await this.browser.windows.get(tab.windowId);
+        await this.browser.windows.update(tab.windowId, {focused:true, ...(win.state === "minimized" ? {state:"normal"} : {})});
         return { id: tab.id, url: tab.url, title: tab.title };
       }
       case "tab_close": await tabs.remove(args.tabId); return { closed: true };
@@ -205,7 +221,7 @@ export class MessageHandler {
       case "get_url": { const tab = await tabs.get(args.tabId); return { url: tab.url }; }
       case "get_title": { const tab = await tabs.get(args.tabId); return { title: tab.title || "" }; }
       case "window_new": {
-        const options = { focused: false };
+        const options = { focused: true };
         if (args.cookieStoreId) options.cookieStoreId = args.cookieStoreId;
         const created = await this.browser.windows.create(options);
         const tab = created.tabs?.[0];
@@ -215,6 +231,7 @@ export class MessageHandler {
       case "wait_for_url": {
         const waitDeadline = Math.min(deadline, Date.now() + (args.waitTimeoutMs ?? 25000));
         while (Date.now() < waitDeadline) {
+          await this.assertActive(args.tabId);
           const tab = await tabs.get(args.tabId);
           if (urlMatches(tab.url || "", args.url)) return { url: tab.url, waited: true };
           await new Promise((resolve) => setTimeout(resolve, 50));

@@ -20,10 +20,11 @@ export class MockBrowser {
         this.tabs.push(created);
         return { ...created };
       }
-      case "tab_close": this.tabs = this.tabs.filter((item) => item.id !== args.tabId); return {};
+      case "tab_close": { const wasActive=tab?.active; this.tabs = this.tabs.filter((item) => item.id !== args.tabId); if(wasActive && this.tabs.length)this.tabs[0].active=true; return {}; }
       case "tab_switch": for (const item of this.tabs) item.active = item.id === args.tabId; return { ...tab };
       case "open": tab.url = args.url; return { url: args.url, title: tab.title };
       case "back": case "forward": case "reload": return { url: tab.url, title: tab.title };
+      case "interaction_prepare": return {cursorToken:"prepared-token",position:{space:"screen-device-pixels",x:100,y:200}};
       case "get_url": return { url: tab.url };
       case "get_title": return { title: tab.title };
       case "get_text": return { text: "Hello fixture" };

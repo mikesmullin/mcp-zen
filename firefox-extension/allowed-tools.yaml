@@ -1,6 +1,7 @@
 # Internal browser operations; public MCP tools are pinned in common/agent-browser/*.json.
 # Edit this list and rebuild to restrict what the extension may execute.
 enabled:
+  - interaction_prepare
   - locate
   - reveal
   - click_at

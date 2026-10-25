@@ -69,14 +69,16 @@ for (const entry of ["mcp-server/server.js", "mcp-server/dist/server.js"]) {
     data(await call("uncheck", { selector: "#checkbox" }));
     data(await call("select", { selector: "#select", values: ["one", "two"] }));
     data(await call("scroll"));
-    assert.equal(mock.calls.at(-1).args.amount, 300);
+    assert.equal(mock.calls.filter(c => c.cmd === "scroll").at(-1).args.amount, 300);
     data(await call("wait_ms", { ms: 0 }));
     data(await call("wait_for_selector", { selector: "#input", waitTimeoutMs: 10 }));
     data(await call("wait_for_text", { text: "hello" }));
     data(await call("wait_for_load", { state: "load" }));
     const screenshot = await call("screenshot");
     assert.ok(data(screenshot).path.endsWith(".png"));
-    assert.equal(screenshot.content[1].type, "image");
+    assert.deepEqual(screenshot.content.map(c => c.type), ["text"]);
+    const withImage = await call("screenshot", { includeImage: true });
+    assert.equal(withImage.content[1].type, "image");
     data(await call("get_text", { selector: "body" }));
     data(await call("get_url")); data(await call("get_title"));
     data(await call("eval", { script: "({answer:42})" }));

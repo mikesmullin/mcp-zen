@@ -3,7 +3,7 @@ import { computeAccessibleName, getRole, isInaccessible } from "dom-accessibilit
 import { installConsole } from "./console-hook.js";
 import { createMediaTools } from "./media.js";
 
-const RUNTIME_VERSION = 14;
+const RUNTIME_VERSION = 16;
 export function installRuntime(win = window) {
   if (win.__mcpZenRuntime?.version === RUNTIME_VERSION) return win.__mcpZenRuntime;
   const doc = win.document;
@@ -11,6 +11,7 @@ export function installRuntime(win = window) {
   const documentId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const sessions = new Map();
   const cancelled = new Set();
+  const preparations = new Map();
   const interactiveRoles = new Set(["button", "link", "textbox", "searchbox", "checkbox", "radio", "combobox", "listbox", "option", "slider", "spinbutton", "switch", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "treeitem"]);
   const contentRoles = new Set(["heading", "img", "cell", "columnheader", "rowheader"]);
   const fail = (message, code = "ELEMENT_ERROR") => { throw Object.assign(new Error(message), { code }); };
@@ -471,10 +472,22 @@ export function installRuntime(win = window) {
     return { data: { snapshot: note + (lines.join("\n") || "(empty)"), refs, documentId, nextRef: session.nextRef, rootMatchCount }, annotations };
   }
 
+  function interactionTarget(cmd,args,context) {
+    if(cmd==='find')return findElement(args);
+    if(cmd==='press')return doc.activeElement||doc.body;
+    if(['click_at','reveal','set_range'].includes(cmd))return selectUnique(args.selector,context);
+    return resolve(args.selector,context);
+  }
+  function interactionPoint(el,cmd,args) {
+    const point=aim(el,args.selector||args.value||cmd,cmd==='click_at'?args:{});
+    const vv=win.visualViewport,dpr=win.devicePixelRatio||1;
+    return {space:'screen-device-pixels',x:Math.round(((win.mozInnerScreenX??win.screenX)+(point.x-(vv?.offsetLeft||0))*(vv?.scale||1))*dpr),y:Math.round(((win.mozInnerScreenY??win.screenY)+(point.y-(vv?.offsetTop||0))*(vv?.scale||1))*dpr)};
+  }
   async function run(cmd, args = {}, context = {}) {
     const deadline = context.deadline || Date.now() + 120000;
     const checkWork = (until = deadline) => {
       checkDeadline(until);
+      if (cmd !== "screenshot_cleanup" && doc.visibilityState === "hidden") fail("Tab became hidden; switch explicitly and take a fresh snapshot", "ACTIVE_TAB_CHANGED");
       if (cancelled.has(context.requestId)) fail('Tool cancelled; inspect state before retrying', 'CANCELLED');
     };
     const sleep = async (ms, until) => {
@@ -487,6 +500,25 @@ export function installRuntime(win = window) {
     const session = sessionFor(context.sessionId);
     session.nextRef = Math.max(session.nextRef, args.nextRef || 1);
     while (session.refs.size > 10000) { const ref = session.refs.keys().next().value; session.refs.delete(ref); session.fingerprints.delete(ref); }
+    if(cmd==='interaction_prepare') {
+      const operation=args.operation;
+      if(!['click','click_at','tap','check','uncheck','find','fill','type','select','set_range','hover','reveal','press'].includes(operation))fail('Unsupported cursor preparation','INVALID_ARGUMENT');
+      const el=interactionTarget(operation,args,context);
+      if(operation==='press'&&(el===doc.body||el===doc.documentElement))return {};
+      const position=interactionPoint(el,operation,args);
+      const token=Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+      preparations.set(token,{el,operation,position,fingerprint:fingerprint(el),sessionId:context.sessionId,expires:Date.now()+5000});
+      while(preparations.size>64)preparations.delete(preparations.keys().next().value);
+      return {cursorToken:token,position};
+    }
+    if(args.cursorToken) {
+      const prepared=preparations.get(args.cursorToken);preparations.delete(args.cursorToken);
+      if(!prepared||prepared.expires<Date.now()||prepared.sessionId!==context.sessionId||prepared.operation!==cmd)fail('Expired cursor target; observe again','STALE_REF');
+      const current=interactionTarget(cmd,args,context);
+      if(current!==prepared.el||!current.isConnected||fingerprint(current)!==prepared.fingerprint)fail('Target changed during cursor animation; observe again','STALE_REF');
+      const position=interactionPoint(current,cmd,args);
+      if(Math.abs(position.x-prepared.position.x)>2||Math.abs(position.y-prepared.position.y)>2)fail('Target moved during cursor animation; observe again','STALE_REF');
+    }
     if (cmd === 'pointer_last') return { move: lastTrustedMove && Date.now() - lastTrustedMove.ts < 2000 ? lastTrustedMove : null };
     if (cmd === 'pointer_aim') {
       const el = selectUnique(args.selector, context);
@@ -810,7 +842,7 @@ export function installRuntime(win = window) {
       else {
         if (args.clear) clearField();
         for (const character of args.text) {
-          checkDeadline(deadline);
+          checkWork(deadline);
           if (character === "\n" || character === "\r" || character === "\t") {
             el.dispatchEvent(new win.KeyboardEvent("keydown", { key: character === "\t" ? "Tab" : "Enter", bubbles: true, cancelable: true }));
             if (character !== "\t") insert("\n");

@@ -150,3 +150,19 @@ test("console captures page console.log/warn/error and clear", { skip: !availabl
   assert.deepEqual(ok(await run("console", { clear: true })), { cleared: true });
   assert.equal(ok(await run("console")).messages.length, 0);
 });
+
+test('cursor preparation guards identity, position and one-time action before DOM dispatch', {skip:!available,timeout:30000},async t=>{
+ const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox']});t.after(()=>browser.close());
+ const page=await browser.newPage();await page.setContent('<button id="button" onclick="window.clicked=(window.clicked||0)+1">Save</button><input id="name">');await page.evaluate(bundle);
+ const run=(cmd,args={})=>page.evaluate(async({cmd,args})=>{try{return {data:await window.__mcpZenRuntime.run(cmd,args,{sessionId:'cursor',deadline:Date.now()+4000})};}catch(e){return {error:e.code};}},{cmd,args});
+ let p=(await run('interaction_prepare',{operation:'click',selector:'#button'})).data;assert.equal(p.position.space,'screen-device-pixels');
+ assert.ok((await run('click',{selector:'#button',cursorToken:p.cursorToken})).data);
+ assert.equal(await page.evaluate(()=>window.clicked),1);
+ assert.equal((await run('click',{selector:'#button',cursorToken:p.cursorToken})).error,'STALE_REF');
+ p=(await run('interaction_prepare',{operation:'find',locator:'text',value:'Save'})).data;
+ await page.evaluate(()=>document.querySelector('#button').style.marginLeft='100px');
+ assert.equal((await run('find',{locator:'text',value:'Save',cursorToken:p.cursorToken})).error,'STALE_REF');assert.equal(await page.evaluate(()=>window.clicked),1);
+ p=(await run('interaction_prepare',{operation:'click',selector:'#button'})).data;
+ await page.evaluate(()=>{const old=document.querySelector('#button');old.replaceWith(old.cloneNode(true));});
+ assert.equal((await run('click',{selector:'#button',cursorToken:p.cursorToken})).error,'STALE_REF');
+});

@@ -74,7 +74,7 @@ ignored.
 | Tool | Notes |
 |---|---|
 | `zen_browser_tools_profiles` | `core` only in this version |
-| `zen_browser_open` | Navigate bound tab; no browser launch flags |
+| `zen_browser_open` | Navigate the currently selected tab; no browser launch flags |
 | `zen_browser_read` | Live tab HTML; `url` navigates first if needed. `llms` fetches llms.txt |
 | `zen_browser_snapshot` | A11y-style tree + `@eN` refs |
 | `zen_browser_click` | `@ref`, bare `eN`, or first CSS match; `newTab` opens the link |
@@ -86,7 +86,7 @@ ignored.
 | `zen_browser_wait_for_selector` / `_text` / `_load` | `waitTimeoutMs`; no `networkidle` |
 | `zen_browser_screenshot` | Path + image content; `fullPage` / `selector` / `annotate` |
 | `zen_browser_get_text` | Requires `selector` |
-| `zen_browser_get_url` / `get_title` | Bound tab |
+| `zen_browser_get_url` / `get_title` | Currently selected tab |
 | `zen_browser_eval` | Page-realm JS |
 | `zen_browser_tab_new` / `tab_list` / `tab_switch` / `tab_close` | `tN` / label / `firefox:<id>` |
 | `zen_browser_back` / `forward` / `reload` | |
@@ -120,9 +120,63 @@ ignored.
   Firefox capabilities, not agent-browser. Prefer `zen_browser_media_*` on CSP-strict
   video pages instead of `eval`. `zen_browser_locate` never clicks; `zen_browser_find` still defaults to click.
 
-Omit `session` to use the default binding (a personal tab). Named
-`session`/`namespace` values use Firefox containers once that permission is
-granted.
+### Follow the operator's active tab
+
+Every page tool operates in the selected tab of the last-focused normal browser
+window. No remembered background-tab binding is used. `tab_list` reports actual
+browser `active` flags, browser `windowId`, and `current` for the selected tab in
+that window. Duplicate titles do not affect tab identity. If an older extension
+cannot disambiguate multiple browser windows, the server asks for the update.
+
+To work elsewhere, explicitly call `tab_switch`: it selects the tab and focuses
+its browser window. New tabs/windows are visibly selected before navigation.
+`tab_close` cannot close a background tab; switch first. Bulk `close` visibly
+selects each owned tab before closing it and never closes personal tabs.
+
+Manual tab changes are steering. Subsequent calls follow the newly selected tab
+and prefix a warning describing the change. Read-only waits can resume in the new
+tab within the original deadline. Old-tab element refs return a successful
+`contextChanged` result with fresh targets rather than clicking an unrelated
+control. Partially delivered input is never replayed: the response says
+`previousAction: "possibly_partial"` and supplies fresh context to continue.
+Concurrent sessions serialize against this single visible browser.
+
+The extension rechecks selection before dispatch and capture; page waits and
+per-character typing check visibility between steps. Already-dispatched page JS,
+navigation, or input cannot be undone, and arbitrary `eval` scripts can schedule
+work outside the lifetime of a tool call. This policy controls tool dispatch; it
+is not a sandbox for arbitrary page JavaScript.
+
+Omit `session` for personal tabs. Named sessions retain Firefox container isolation:
+select a tab in that container before operating there. A switch out of the named
+container does not silently transfer its work into a different cookie context.
+
+For the permanent local installation, build then install the updated XPI through
+`about:addons` → gear → **Install Add-on From File**. The stable Gecko ID preserves
+the existing installation and permissions. Restart/reconnect MCP clients after
+restarting the server so they reload its instructions.
+
+## Optional animated agent cursor
+
+If a listener exists at `$XDG_RUNTIME_DIR/agent-cursor.sock`, Zen notifies it before
+clicks, find mutations, typing, dropdown changes and hover/reveal. It waits up to
+1800 ms for animation, revalidates the element, then performs the existing DOM
+operation exactly once. No listener means ordinary operation without animation.
+There is no import or runtime dependency on mcp-computer-use.
+
+The companion listener is shipped by mcp-computer-use as `agent-cursor.service`.
+Both tools share the same renderer. `AGENT_CURSOR_SOCKET` overrides the endpoint;
+`AGENT_CURSOR=off` disables Zen's notifications. The server-side notifier speaks
+version 1 newline-delimited JSON, using desktop device pixels resolved internally.
+It cannot execute input. The model never supplies notification coordinates.
+
+Extension 0.1.2 adds internal preparation tokens for checking element identity,
+position and hit testing after the arrow moves. Old extensions continue without
+animation. Typing highlights the arrow amber; the listener clears it on completion
+or a safety timeout. Unresponsive listeners are bounded and fail open.
+
+To run the automated suite without drawing on your desktop:
+`AGENT_CURSOR=off npm test`. Cursor protocol tests use isolated temporary sockets.
 
 ## Development
 

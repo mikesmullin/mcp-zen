@@ -11,18 +11,48 @@ const setup = () => {
 };
 const data = (result) => { assert.equal(result.isError, false, result.content[0].text); return result.structuredContent.response.data; };
 
-test("session binding survives foreground changes and reports closed tabs", async () => {
+test("manual tab changes are followed and public active reflects the browser", async () => {
   const { api, call } = setup();
   data(await call("get_url"));
-  api.tabs.push({ id: 99, url: "https://other.test", title: "Other", active: true });
+  api.tabs.push({id:99,url:"https://other.test",title:"Other",active:true});
   api.tabs[0].active = false;
-  assert.equal(data(await call("get_url")).url, "https://example.com/");
-  api.tabs = api.tabs.filter((tab) => tab.id !== 10);
-  const gone = await call("get_url");
-  assert.equal(gone.structuredContent.response.data.code, "TAB_GONE");
-  const listing = data(await call("tab_list"));
-  data(await call("tab_switch", { tab: listing.tabs[0].id }));
-  assert.equal(data(await call("get_url")).url, "https://other.test");
+  const changed=await call("get_url");assert.equal(data(changed).url,"https://other.test");assert.equal(changed.content[0].text, 'Warning: Detected active tab change from "Personal" (https://example.com/) to "Other" (https://other.test). Subsequent commands will apply to the newly selected tab.');
+  const listing=data(await call("tab_list"));
+  assert.equal(listing.tabs.find(t=>t.targetId==='firefox:10').active,false);
+  assert.equal(listing.tabs.find(t=>t.targetId==='firefox:99').current,true);
+  assert.equal(api.calls.filter(c=>c.cmd==='tab_switch').length,0);
+});
+
+ test("inactive tabs cannot be closed and old refs cannot follow manual switches",async()=>{
+  const {api,call}=setup();
+  data(await call("snapshot"));
+  api.tabs.push({id:99,url:"https://other.test",title:"Other",active:true});api.tabs[0].active=false;
+  const redirected=data(await call("click",{selector:'@e1'}));assert.equal(redirected.contextChanged,true);assert.equal(redirected.previousAction,'not_sent');
+  assert.equal((await call("tab_close",{tab:'firefox:10'})).structuredContent.response.data.code,'ACTIVE_TAB_CHANGED');
+  data(await call("tab_switch",{tab:'firefox:10'}));
+  data(await call("tab_close",{tab:'firefox:10'}));
+});
+
+test("active tab in another container requires an explicit visible switch",async()=>{
+ const {call}=setup();data(await call('tab_new',{session:'a'}));
+ assert.equal((await call('get_url')).structuredContent.response.data.code,'ACTIVE_TAB_REQUIRED');
+ data(await call('tab_switch',{tab:'firefox:10'}));assert.equal(data(await call('get_url')).url,'https://example.com/');
+});
+
+test("multiple windows use browser focus metadata; old ambiguous extensions fail closed",async()=>{
+ const {api,call}=setup();api.tabs[0].windowLastFocused=false;
+ api.tabs.push({id:99,url:'https://other.test',active:true,windowId:2,windowLastFocused:true});
+ assert.equal(data(await call('get_url')).url,'https://other.test');
+ delete api.tabs[0].windowLastFocused;delete api.tabs[1].windowLastFocused;
+ assert.equal((await call('get_url')).structuredContent.response.data.code,'ACTIVE_TAB_REQUIRED');
+});
+
+test("a foreground change between selection and dispatch follows the new tab with a warning",async()=>{
+ const {api,call}=setup();let lists=0;
+ api.tabs.push({id:99,url:'https://other.test',active:false});
+ api.hook=async cmd=>{if(cmd==='tab_list'&&++lists===2){api.tabs[0].active=false;api.tabs[1].active=true;}};
+ const result=await call('get_url');assert.equal(data(result).url,'https://other.test');assert.match(result.content[0].text,/active tab change/);
+ assert.equal(api.calls.filter(c=>c.cmd==='get_url').at(-1).args.tabId,99);
 });
 
 test("named sessions use distinct containers, labels, and never close personal tabs", async () => {
@@ -45,10 +75,10 @@ test("refs are monotonic and bound to a session, tab, and document", async () =>
   const first = data(await call("snapshot"));
   assert.ok(first.refs.e1);
   data(await call("click", { selector: "@e1" }));
-  assert.equal(api.calls.at(-1).args.documentId, "document-1");
+  assert.equal(api.calls.filter(c=>c.cmd==="click").at(-1).args.documentId, "document-1");
   data(await call("click", { selector: "e1" }));
-  assert.equal(api.calls.at(-1).args.documentId, "document-1");
-  assert.equal((await call("click", { selector: "e1", session: "other" })).structuredContent.response.data.code, "STALE_REF");
+  assert.equal(api.calls.filter(c=>c.cmd==="click").at(-1).args.documentId, "document-1");
+  assert.equal((await call("click", { selector: "e1", session: "other" })).structuredContent.response.data.code, "ACTIVE_TAB_REQUIRED");
   assert.ok(data(await call("snapshot")).refs.e2);
   api.documentId = "document-2";
   assert.equal((await call("click", { selector: "@e1" })).structuredContent.response.data.code, "STALE_REF");
@@ -71,7 +101,7 @@ test("unsupported launch/security/restore settings fail before browser side effe
   assert.equal(api.calls.length, 0);
 });
 
-test("queued calls expire without side effects; independent sessions do not block", async () => {
+test("queued calls expire without side effects across serialized sessions", async () => {
   const { api, call } = setup();
   const long = call("wait_ms", { ms: 80 });
   const expired = await call("tab_new", { timeoutMs: 15 });
@@ -104,4 +134,14 @@ test("read with a different url navigates the live tab instead of fetching anony
   assert.ok(api.calls.some((item) => item.cmd === "read_page"));
   data(await call("read", { url: "https://www.youtube.com/feed/subscriptions" }));
   assert.equal(api.calls.filter((item) => item.cmd === "open" && item.args.url === "https://www.youtube.com/feed/subscriptions").length, 1);
+});
+
+test("partial input is not replayed after a human switch; fresh context is returned successfully",async()=>{
+ const {api,call}=setup();data(await call('snapshot'));
+ api.tabs.push({id:99,url:'https://other.test',title:'Other',active:false});
+ api.hook=async cmd=>{if(cmd==='type'){api.tabs[0].active=false;api.tabs[1].active=true;throw Object.assign(new Error('tab changed during typing'),{code:'ACTIVE_TAB_CHANGED'});}};
+ const result=await call('type',{selector:'#field',text:'hello'});
+ assert.equal(data(result).contextChanged,true);assert.equal(data(result).previousAction,'possibly_partial');
+ assert.equal(api.calls.filter(c=>c.cmd==='type').length,1);
+ assert.equal(api.calls.filter(c=>c.cmd==='snapshot').at(-1).args.tabId,99);
 });

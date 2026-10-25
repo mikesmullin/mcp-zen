@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { coreTools, extraTools, zenTools, enabledTools, upstream, asZenBrowserName } from "@mcp-zen/common";
+import {createCursorNotifier,cursorEvent} from './cursor-notifier.js';
 import { normalizeUrl, readContent, urlsMatch } from "./read.js";
 
 export class CapabilityError extends Error {
@@ -46,6 +47,11 @@ async function zenWindowId() {
   await runXdotool(["windowactivate", "--sync", String(best)]);
   return best;
 }
+function activeTab(tabs) {
+  const selected = tabs.filter(tab => tab.active && tab.windowLastFocused !== false);
+  if (selected.length !== 1) throw Object.assign(new Error("Cannot identify one active tab in the current browser window. Switch to the intended tab first; multiple-window support requires the updated extension."), {code:"ACTIVE_TAB_REQUIRED"});
+  return selected[0];
+}
 const sleep = (ms, signal) => new Promise((resolve, reject) => {
   if (signal.aborted) return reject(signal.reason);
   const abort = () => { clearTimeout(timer); reject(signal.reason); };
@@ -66,8 +72,9 @@ export function toolResult(data, error, images = []) {
 }
 
 export class AgentBrowserAdapter {
-  constructor(browserApi, { screenshotDir = path.resolve("screenshots") } = {}) {
+  constructor(browserApi, { screenshotDir = path.resolve("screenshots"), cursor = createCursorNotifier() } = {}) {
     this.api = browserApi;
+    this.cursor = cursor;
     this.screenshotDir = screenshotDir;
     this.sessions = new Map();
     this.queues = new Map();
@@ -80,7 +87,7 @@ export class AgentBrowserAdapter {
     if (!this.sessions.has(key)) this.sessions.set(key, {
       key, id: randomUUID(), name: args.session || "default", namespace: args.namespace || "default",
       isolated: (args.session || "default") !== "default" || (args.namespace || "default") !== "default",
-      cookieStoreId: null, tabId: null, frameId: 0, tabs: new Map(), nextTab: 1, nextRef: 1, refs: new Map(), owned: new Set(),
+      cookieStoreId: null, tabId: null, frameId: 0, tabs: new Map(), nextTab: 1, nextRef: 1, refs: new Map(), retiredTabRefs: new Set(), owned: new Set(),
     });
     return this.sessions.get(key);
   }
@@ -122,10 +129,12 @@ export class AgentBrowserAdapter {
         const barrier = this.barrier;
         work = Promise.all([this.queues.get(key), barrier]).then(async () => {
           signal.throwIfAborted();
-          return this.execute(cmd, args, this.session(args), context);
+          return this.followActive(cmd, args, this.session(args), context);
         });
         const tail = work.catch(() => {});
         this.queues.set(key, tail);
+        // One visible browser is shared by all sessions; serialize tab changes too.
+        this.barrier = tail;
         tail.finally(() => { if (this.queues.get(key) === tail) this.queues.delete(key); });
       }
       // Queue time counts toward timeout. Timed-out queued work checks signal before starting.
@@ -139,14 +148,69 @@ export class AgentBrowserAdapter {
     finally { clearTimeout(timer); }
   }
 
-  request(cmd, args, context) { context.signal.throwIfAborted(); return this.api.request(cmd, args, context); }
+  changed(session, tab, context) {
+    if (session.tabId !== null && session.tabId !== tab.id) {
+      const previous = session.tabs.get(session.tabId);
+      (context.warnings ||= []).push(`Detected active tab change from ${JSON.stringify(previous?.title || String(session.tabId))} (${previous?.url || "URL unavailable"}) to ${JSON.stringify(tab.title || String(tab.id))} (${tab.url || "URL unavailable"}). Subsequent commands will apply to the newly selected tab.`);
+      context.tabChanged = true;
+      for (const ref of session.refs.keys()) session.retiredTabRefs.add(ref);
+      while(session.retiredTabRefs.size>10000)session.retiredTabRefs.delete(session.retiredTabRefs.values().next().value);
+      session.refs.clear(); session.frameId = 0;
+    }
+    session.tabId = tab.id;
+  }
+
+  warn(result, context) {
+    if (!context.warnings?.length) return result;
+    const warnings = [...new Set(context.warnings)];
+    result.content.unshift({type:"text",text:warnings.map(w=>`Warning: ${w}`).join("\n")});
+    result.structuredContent.response.warnings = warnings;
+    result.structuredContent.stdout = JSON.stringify(result.structuredContent.response);
+    return result;
+  }
+
+  async followActive(cmd, args, session, context) {
+    // A manual switch is steering. Follow it without replaying partially delivered input.
+    for (let attempt=0; attempt<3; attempt++) {
+      try { return this.warn(await this.execute(cmd,args,session,context),context); }
+      catch(error) {
+        const switched = error.code === "ACTIVE_TAB_CHANGED" && cmd !== "tab_close";
+        const oldRef = error.code === "TARGET_TAB_CHANGED" || (error.code === "STALE_REF" && context.tabChanged);
+        if (!switched && !oldRef) throw error;
+        const id = await this.current(session,context);
+        if (!context.possibleInput && !oldRef && !['tab_close','close'].includes(cmd) && attempt<2) continue;
+        const snapshot = await this.page("snapshot",{interactive:true},session,context,id);
+        (context.warnings ||= []).push(context.possibleInput
+          ? "Input may already have occurred before the tab changed. Continuing with fresh targets; do not blindly replay the previous action."
+          : "The old target belongs to the previous tab. Choose a fresh target below and continue here.");
+        return this.warn(toolResult({contextChanged:true,previousAction:context.possibleInput?'possibly_partial':'not_sent',currentTab:this.publicTab(session,id),...snapshot}),context);
+      }
+    }
+  }
+
+  async request(cmd, args, context) {
+    context.signal.throwIfAborted();
+    if (Number.isInteger(args.tabId) && cmd !== "tab_switch") {
+      const current = activeTab(await this.api.request("tab_list", {}, context));
+      if (current.id !== args.tabId) throw Object.assign(new Error("Active tab changed or target is in the background. Switch tabs explicitly, then take a fresh snapshot."), {code:"ACTIVE_TAB_CHANGED"});
+    }
+    const reads = new Set(['interaction_prepare','tab_list','get_url','get_title','snapshot','read_page','get_text','get_attr','get_value','is_visible','is_enabled','is_checked','locate','media_state','media_list','frame_info','frame_switch','wait_for_url','wait_for_text','wait_for_selector','wait_for_load']);
+    if (Number.isInteger(args.tabId) && !reads.has(cmd)) context.possibleInput = true;
+    const result = await this.api.request(cmd, args, context);
+    if (Number.isInteger(args.tabId) && cmd !== "tab_switch" && cmd !== "tab_close") {
+      const after = activeTab(await this.api.request("tab_list", {}, context));
+      if (after.id !== args.tabId) throw Object.assign(new Error("Active tab changed during the operation"), {code:"ACTIVE_TAB_CHANGED"});
+    }
+    return result;
+  }
 
   async list(session, context) {
     if (session.isolated && !session.cookieStoreId) {
       const created = await this.request("session_create", { name: `${session.namespace}/${session.name}` }, context);
       session.cookieStoreId = created.cookieStoreId;
     }
-    const all = await this.request("tab_list", { cookieStoreId: session.cookieStoreId || undefined }, context);
+    const all = await this.request("tab_list", {}, context);
+    session.liveTabs = all;
     const tabs = all.filter((tab) => session.cookieStoreId ? tab.cookieStoreId === session.cookieStoreId : !tab.cookieStoreId || tab.cookieStoreId === "firefox-default");
     const live = new Set(tabs.map((tab) => tab.id));
     for (const [id] of session.tabs) if (!live.has(id)) session.tabs.delete(id);
@@ -160,18 +224,15 @@ export class AgentBrowserAdapter {
 
   publicTab(session, id) {
     const tab = session.tabs.get(id);
-    return { id: tab.publicId, targetId: `firefox:${id}`, label: tab.label || null, url: tab.url || "", title: tab.title || "", active: session.tabId === id };
+    return { id: tab.publicId, targetId: `firefox:${id}`, label: tab.label || null, url: tab.url || "", title: tab.title || "", active: Boolean(tab.active), windowId: tab.windowId, current: Boolean(tab.active && tab.windowLastFocused !== false && session.liveTabs?.filter(t => t.active && t.windowLastFocused !== false).length === 1) };
   }
 
   async current(session, context) {
-    const tabs = await this.list(session, context);
-    if (session.tabId !== null) {
-      if (!session.tabs.has(session.tabId)) throw Object.assign(new Error("Session tab was closed; use zen_browser_tab_switch or zen_browser_tab_new"), { code: "TAB_GONE" });
-      return session.tabId;
-    }
-    if (tabs.length) session.tabId = (tabs.find((tab) => tab.active) || tabs[0]).id;
-    else await this.newTab({}, session, context);
-    return session.tabId;
+    await this.list(session, context);
+    const tab = activeTab(session.liveTabs);
+    if (!session.tabs.has(tab.id)) throw Object.assign(new Error("The active tab is outside this session's container. Use tab_switch to visibly select a tab in this session."), {code:"ACTIVE_TAB_REQUIRED"});
+    this.changed(session,tab,context);
+    return tab.id;
   }
 
   async newTab(args, session, context) {
@@ -188,6 +249,8 @@ export class AgentBrowserAdapter {
     session.frameId = 0;
     session.tabs.set(created.id, { ...created, publicId: `t${session.nextTab++}`, label: args.label });
     session.refs.clear();
+    await this.request("tab_switch", {tabId:created.id}, context);
+    await this.list(session, context);
     if (url !== "about:blank") {
       const result = await this.request("open", { tabId: created.id, url }, context);
       Object.assign(session.tabs.get(created.id), result);
@@ -217,16 +280,36 @@ export class AgentBrowserAdapter {
     // Every ref-bearing field shares session/tab/document/frame validation.
     for (const target of [args.selector, args.frame, args.scope]) {
       if (typeof target !== "string" || !/^@?e\d+$/.test(target)) continue;
-      const ref = session.refs.get(target.replace(/^@/, ""));
+      const key=target.replace(/^@/, "");
+      if(session.retiredTabRefs.has(key))throw Object.assign(new Error("Target belongs to a previous active tab"), {code:"TARGET_TAB_CHANGED"});
+      const ref = session.refs.get(key);
       if (!ref || ref.tabId !== tabId || (documentId && (documentId !== ref.documentId || frameId !== ref.frameId))) {
         throw Object.assign(new Error(`Stale, unknown or cross-frame ref ${target}; take a snapshot in this session/tab`), { code: "STALE_REF" });
       }
       documentId = ref.documentId;
       frameId = ref.frameId ?? frameId;
     }
-    const data = await this.request(cmd, { ...args, tabId, frameId, sessionId: session.id, documentId, nextRef: session.nextRef }, context);
-    this.remember(session, tabId, data);
-    return { ...data, tabId, frameId: data.frameId ?? frameId };
+    const common={tabId,frameId,sessionId:session.id,documentId,nextRef:session.nextRef};
+    const event=cursorEvent(cmd,args);let cursorToken;
+    if(event && this.cursor.available()) {
+      try {
+        const prepared=await this.request("interaction_prepare",{...args,...common,operation:cmd},context);
+        if(prepared.position && prepared.cursorToken) {
+          cursorToken=prepared.cursorToken;
+          await this.cursor.notify(event,prepared.position,context);
+        }
+      } catch(error) {
+        // Old extensions can still operate without the optional animation capability.
+        if(!/Command 'interaction_prepare' is disabled/.test(error.message))throw error;
+      }
+    }
+    try {
+      const data = await this.request(cmd, { ...args, ...common, ...(cursorToken?{cursorToken}:{}) }, context);
+      this.remember(session, tabId, data);
+      return { ...data, tabId, frameId: data.frameId ?? frameId };
+    } finally {
+      if(event==='before_type' && cursorToken)await this.cursor.notify('typing_end',undefined,{deadline:Date.now()+200});
+    }
   }
 
   async hoverVideo(session, context, tabId, selector, wid, journal = []) {
@@ -265,6 +348,9 @@ export class AgentBrowserAdapter {
         const hit = await this.page("pointer_hit", { selector, clientX: move.clientX, clientY: move.clientY }, session, context, tabId);
         journal.at(-1).hit = hit;
         if (!hit.ok) throw Object.assign(new Error(`Pointer is on <${hit.hit || "unknown" }>, not the Full screen control. Aborting so we do not pause the video.`), { code: "CHROME_HIDDEN" });
+        await this.cursor.notify('before_click',{space:'screen-device-pixels',x:Math.round(hitX),y:Math.round(hitY)},context);
+        const stillHit=await this.page("pointer_hit", {selector,clientX:move.clientX,clientY:move.clientY},session,context,tabId);
+        if(!stillHit.ok)throw Object.assign(new Error("Target moved during cursor animation"),{code:"STALE_REF"});
         await runXdotool(["click", "1"]);
         return journal;
       }
@@ -278,7 +364,10 @@ export class AgentBrowserAdapter {
     // Never claim ownership of a user's pre-existing tabs or close their browser.
     const tabs = await this.request("tab_list", {}, context);
     for (const id of [...session.owned]) {
-      if (tabs.some((tab) => tab.id === id)) await this.request("tab_close", { tabId: id }, context);
+      if (tabs.some((tab) => tab.id === id)) {
+        await this.request("tab_switch", {tabId:id}, context);
+        await this.request("tab_close", { tabId: id }, context);
+      }
       session.owned.delete(id);
     }
     if (session.cookieStoreId) await this.request("session_remove", { cookieStoreId: session.cookieStoreId }, context);
@@ -291,6 +380,8 @@ export class AgentBrowserAdapter {
     if (cmd === "tab_new") return toolResult(await this.newTab(args, session, context));
     if (cmd === "tab_list") {
       await this.list(session, context);
+      const selected = session.liveTabs.filter(t=>t.active && t.windowLastFocused !== false);
+      if (selected.length===1 && session.tabs.has(selected[0].id)) this.changed(session,selected[0],context);
       return toolResult({ tabs: [...session.tabs.keys()].map((id) => this.publicTab(session, id)) });
     }
     if (cmd === "tab_switch" || cmd === "tab_close") {
@@ -299,7 +390,7 @@ export class AgentBrowserAdapter {
       await this.request(cmd, { tabId }, context);
       session.refs.clear();
       session.frameId = 0;
-      if (cmd === "tab_switch") { session.tabId = tabId; return toolResult(this.publicTab(session, tabId)); }
+      if (cmd === "tab_switch") { session.tabId = tabId; await this.list(session, context); return toolResult(this.publicTab(session, tabId)); }
       session.tabs.delete(tabId);
       session.owned.delete(tabId);
       if (session.tabId === tabId) session.tabId = null;
@@ -327,6 +418,8 @@ export class AgentBrowserAdapter {
       session.frameId = 0;
       session.tabs.set(created.id, { ...created, publicId: `t${session.nextTab++}` });
       session.refs.clear();
+      await this.request("tab_switch", {tabId:created.id}, context);
+      await this.list(session, context);
       return toolResult(this.publicTab(session, created.id));
     }
     if (cmd === "frame_main") {
@@ -364,12 +457,12 @@ export class AgentBrowserAdapter {
       context.signal.throwIfAborted();
       await mkdir(path.dirname(filename), { recursive: true });
       await writeFile(filename, bytes, { signal: context.signal });
-      const images = bytes.length <= 10 * 1024 * 1024 ? [{ type: "image", data: match[2], mimeType: match[1] }] : [];
+      const images = args.includeImage === true && bytes.length <= 10 * 1024 * 1024 ? [{ type: "image", data: match[2], mimeType: match[1] }] : [];
       return toolResult({ path: filename, ...(data.refs ? { refs: data.refs } : {}) }, null, images);
     }
     const data = await this.page(cmd, args, session, context, tabId);
     if (cmd === "media_fullscreen" && data.servo) {
-      await this.request("tab_switch", { tabId }, context);
+      await this.request("get_url", { tabId }, context);
       const wid = await zenWindowId();
       const journal = [];
       const resumeWanted = Boolean(data.servo.resume);

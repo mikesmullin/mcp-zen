@@ -108,6 +108,30 @@ test("live Firefox: temporary extension + real MCP core workflow in a disposable
   await call("back"); await call("forward"); await call("reload");
   await call("wait_for_load", { state: "load" });
   await call("tab_switch", { tab: created.id });
+  // Simulate the operator selecting a tab outside the adapter's remembered session.
+  const other = await call("tab_new", {url:url+"second"});
+  const externalContext={signal:new AbortController().signal,deadline:Date.now()+10000};
+  await api.request("tab_switch", {tabId:Number(created.targetId.split(':')[1])}, externalContext);
+  const followed=await client.callTool({name:"zen_browser_get_url",arguments:{}});
+  assert.equal(followed.isError,false);
+  assert.equal(followed.structuredContent.response.data.url,url+"second"); // original fixture navigated here above
+  assert.match(followed.content[0].text,/active tab change/);
+  const oldSnapshot=await call("snapshot");
+  const oldRef=Object.keys(oldSnapshot.refs)[0];
+  await api.request("tab_switch", {tabId:Number(other.targetId.split(':')[1])}, externalContext);
+  const redirected=await client.callTool({name:"zen_browser_click",arguments:{selector:oldRef}});
+  assert.equal(redirected.isError,false);
+  assert.equal(redirected.structuredContent.response.data.contextChanged,true);
+  assert.equal(redirected.structuredContent.response.data.previousAction,"not_sent");
+  // An in-flight read wait follows the operator too, without waiting on a hidden page.
+  await call("tab_switch",{tab:created.id});await call("open",{url});
+  await call("tab_switch",{tab:other.id});
+  const waiting=client.callTool({name:"zen_browser_wait_for_text",arguments:{text:"Compatibility fixture",waitTimeoutMs:3000}});
+  await new Promise(resolve=>setTimeout(resolve,100));
+  await api.request("tab_switch", {tabId:Number(created.targetId.split(':')[1])}, externalContext);
+  const resumed=await waiting;assert.equal(resumed.isError,false);
+  assert.equal(resumed.structuredContent.response.data.waited,true);
+  assert.match(resumed.content[0].text,/active tab change/);
   // Named sessions create real Firefox containers, with separate cookie jars.
   await call("tab_new", { session: "a", url });
   await call("eval", { session: "a", script: "document.cookie = 'isolated=yes'; document.cookie" });

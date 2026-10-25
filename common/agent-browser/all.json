@@ -2478,7 +2478,7 @@
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Capture a screenshot and return the saved path. Small PNG/JPEG screenshots are also returned as image content.",
+    "description": "Capture a screenshot to an absolute local path. Text-only by default; includeImage opts into image content.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2588,6 +2588,11 @@
           "description": "Maximum time to wait for this tool call.",
           "minimum": 1,
           "type": "integer"
+        },
+        "includeImage": {
+          "type": "boolean",
+          "default": false,
+          "description": "Return image content for image-capable clients; off by default."
         }
       },
       "type": "object"
