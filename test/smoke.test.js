@@ -56,7 +56,7 @@ for (const entry of ["mcp-server/server.js", "mcp-server/dist/server.js"]) {
     assert.equal(allTools.length, 156);
     assert.deepEqual(coreTools.map((tool) => tool.name), upstream.profiles.core);
     assert.ok(extraTools.every((tool) => listed.some((item) => item.name === asZenBrowserName(tool.name))));
-    const call = (name, args = {}) => client.callTool({ name: `zen_browser_${name}`, arguments: args });
+    const call = (name, args = {}) => client.callTool({ name: `zen__browser_${name}`, arguments: args });
     const data = (result) => { assert.equal(result.isError, false, result.content[0].text); assert.equal(result.structuredContent.exitCode, 0); return result.structuredContent.response.data; };
     assert.equal(data(await call("tab_list")).tabs[0].id, "t1");
     assert.equal(data(await call("open", { url: "example.org" })).url, "https://example.org/");

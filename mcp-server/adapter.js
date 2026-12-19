@@ -93,7 +93,7 @@ export class AgentBrowserAdapter {
   }
 
   async call(name, args, { signal: externalSignal } = {}) {
-    const cmd = name.replace(/^zen_browser_/, "");
+    const cmd = name.replace(/^zen__browser_/, "");
     const controller = new AbortController();
     const timeout = Math.min(args.timeoutMs ?? 120000, 2147483647);
     const deadline = Date.now() + timeout;

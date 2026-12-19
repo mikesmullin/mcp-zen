@@ -30,18 +30,18 @@ test('prepare -> animate -> guarded action happens once, including unavailable n
  for(const delivered of [true,false]){
  const api=new MockBrowser(),order=[];api.hook=async(cmd,args)=>{if(cmd==='interaction_prepare')order.push('prepare');if(cmd==='click'){order.push('click');assert.equal(args.cursorToken,'prepared-token');}};
  const a=new AgentBrowserAdapter(api,{cursor:{available:()=>true,notify:async()=>{order.push('animate');return delivered;}}});
- const r=await a.call('zen_browser_click',{selector:'#button'});assert.equal(r.isError,false);assert.deepEqual(order,['prepare','animate','click']);
+ const r=await a.call('zen__browser_click',{selector:'#button'});assert.equal(r.isError,false);assert.deepEqual(order,['prepare','animate','click']);
  }
 });
 test('absent listener skips preparation; typing highlight ends even on input failure',async()=>{
  const api=new MockBrowser();const a=new AgentBrowserAdapter(api,{cursor:{available:()=>false,notify:async()=>{throw Error('unexpected');}}});
- assert.equal((await a.call('zen_browser_click',{selector:'#button'})).isError,false);assert.ok(!api.calls.some(c=>c.cmd==='interaction_prepare'));
+ assert.equal((await a.call('zen__browser_click',{selector:'#button'})).isError,false);assert.ok(!api.calls.some(c=>c.cmd==='interaction_prepare'));
  const events=[];api.hook=async cmd=>{if(cmd==='fill')throw Error('input failed');};const b=new AgentBrowserAdapter(api,{cursor:{available:()=>true,notify:async event=>{events.push(event);return true;}}});
- assert.equal((await b.call('zen_browser_fill',{selector:'#input',text:'hello'})).isError,true);assert.deepEqual(events,['before_type','typing_end']);
+ assert.equal((await b.call('zen__browser_fill',{selector:'#input',text:'hello'})).isError,true);assert.deepEqual(events,['before_type','typing_end']);
 });
 test('operator steering during animation never sends the old click',async()=>{
  const api=new MockBrowser();api.tabs.push({id:99,url:'https://other.test',title:'Other',active:false});
  const a=new AgentBrowserAdapter(api,{cursor:{available:()=>true,notify:async()=>{api.tabs[0].active=false;api.tabs[1].active=true;return true;}}});
- await a.call('zen_browser_snapshot',{});
- const r=await a.call('zen_browser_click',{selector:'e1'});assert.equal(r.isError,false);assert.equal(r.structuredContent.response.data.contextChanged,true);assert.ok(!api.calls.some(c=>c.cmd==='click'));
+ await a.call('zen__browser_snapshot',{});
+ const r=await a.call('zen__browser_click',{selector:'e1'});assert.equal(r.isError,false);assert.equal(r.structuredContent.response.data.contextChanged,true);assert.ok(!api.calls.some(c=>c.cmd==='click'));
 });

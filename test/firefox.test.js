@@ -56,7 +56,7 @@ test("live Firefox: temporary extension + real MCP core workflow in a disposable
   await server.connect(serverTransport); await client.connect(clientTransport);
   t.after(async () => { await client.close(); await server.close(); });
   const call = async (name, args = {}) => {
-    const result = await client.callTool({ name: `zen_browser_${name}`, arguments: { ...args, timeoutMs: 10000 } });
+    const result = await client.callTool({ name: `zen__browser_${name}`, arguments: { ...args, timeoutMs: 10000 } });
     assert.equal(result.isError, false, `${name}: ${result.content[0].text}`);
     return result.structuredContent.response.data;
   };
@@ -103,7 +103,7 @@ test("live Firefox: temporary extension + real MCP core workflow in a disposable
   assert.ok((logs.messages || []).some((m) => String(m.text).includes("mcp-zen-console")), JSON.stringify(logs));
   await call("console", { clear: true });
   await call("dialog_status");
-  const stale = await client.callTool({ name: "zen_browser_fill", arguments: { selector: `@${inputRef}`, text: "wrong", timeoutMs: 1000 } });
+  const stale = await client.callTool({ name: "zen__browser_fill", arguments: { selector: `@${inputRef}`, text: "wrong", timeoutMs: 1000 } });
   assert.equal(stale.isError, true);
   await call("back"); await call("forward"); await call("reload");
   await call("wait_for_load", { state: "load" });
@@ -112,21 +112,21 @@ test("live Firefox: temporary extension + real MCP core workflow in a disposable
   const other = await call("tab_new", {url:url+"second"});
   const externalContext={signal:new AbortController().signal,deadline:Date.now()+10000};
   await api.request("tab_switch", {tabId:Number(created.targetId.split(':')[1])}, externalContext);
-  const followed=await client.callTool({name:"zen_browser_get_url",arguments:{}});
+  const followed=await client.callTool({name:"zen__browser_get_url",arguments:{}});
   assert.equal(followed.isError,false);
   assert.equal(followed.structuredContent.response.data.url,url+"second"); // original fixture navigated here above
   assert.match(followed.content[0].text,/active tab change/);
   const oldSnapshot=await call("snapshot");
   const oldRef=Object.keys(oldSnapshot.refs)[0];
   await api.request("tab_switch", {tabId:Number(other.targetId.split(':')[1])}, externalContext);
-  const redirected=await client.callTool({name:"zen_browser_click",arguments:{selector:oldRef}});
+  const redirected=await client.callTool({name:"zen__browser_click",arguments:{selector:oldRef}});
   assert.equal(redirected.isError,false);
   assert.equal(redirected.structuredContent.response.data.contextChanged,true);
   assert.equal(redirected.structuredContent.response.data.previousAction,"not_sent");
   // An in-flight read wait follows the operator too, without waiting on a hidden page.
   await call("tab_switch",{tab:created.id});await call("open",{url});
   await call("tab_switch",{tab:other.id});
-  const waiting=client.callTool({name:"zen_browser_wait_for_text",arguments:{text:"Compatibility fixture",waitTimeoutMs:3000}});
+  const waiting=client.callTool({name:"zen__browser_wait_for_text",arguments:{text:"Compatibility fixture",waitTimeoutMs:3000}});
   await new Promise(resolve=>setTimeout(resolve,100));
   await api.request("tab_switch", {tabId:Number(created.targetId.split(':')[1])}, externalContext);
   const resumed=await waiting;assert.equal(resumed.isError,false);
