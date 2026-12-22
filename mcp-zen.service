@@ -1,0 +1,13 @@
+[Unit]
+Description=mcp-zen persistent MCP HTTP server (remote control for Zen/Firefox)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/workspace/mcp/zen/mcp-server
+ExecStart=/usr/bin/node /workspace/mcp/zen/mcp-server/server.js
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
